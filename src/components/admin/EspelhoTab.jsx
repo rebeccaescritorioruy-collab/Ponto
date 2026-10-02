@@ -24,6 +24,7 @@ function mapTreatmentRow(row) {
     tipoMarcacao: row.tipo_marcacao,
     horario: row.horario,
     percentualCarga: row.percentual_carga,
+    minutosExtra: row.minutos_extra,
   }
 }
 
@@ -458,6 +459,20 @@ export default function EspelhoTab() {
                         {s.status === "normal" && s.cargaReduzidaAplicada && (
                           <span className="mr-1 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700">
                             Carga reduzida ({s.percentualCarga}%)
+                          </span>
+                        )}
+                        {s.status === "normal" && (s.horaExtraManualMinutos > 0 || (s.semJornadaPrevista && s.merged.length > 0)) && (
+                          <span
+                            title={[
+                              s.semJornadaPrevista && s.merged.length > 0
+                                ? (s.fimDeSemana ? "Trabalho em fim de semana — dia sem jornada prevista, tudo conta como hora positiva" : "Dia sem jornada prevista — tudo conta como hora positiva")
+                                : null,
+                              s.horaExtraManualMinutos > 0 ? `Hora extra lançada: +${minutesToHHMM(s.horaExtraManualMinutos)}` : null,
+                              s.horaExtraMotivo || null,
+                            ].filter(Boolean).join(" · ")}
+                            className="mr-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700"
+                          >
+                            Hora extra{s.horaExtraManualMinutos > 0 ? ` (+${minutesToHHMM(s.horaExtraManualMinutos)} lançada)` : ""}
                           </span>
                         )}
                         {s.status === "normal" && s.toleranciaAplicada && (

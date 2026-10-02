@@ -60,6 +60,29 @@ export const FALTA_MOTIVOS = [
 ]
 export const FALTA_NAO_JUSTIFICADA = "Falta não justificada"
 
+/* Hora extra lançada pelo administrador (aba "Faltas e ajustes"), independente da carga horária
+   do funcionário. Tem dois usos, conforme o campo de quantidade (minutosExtra):
+   - COM quantidade: aqueles minutos entram direto como horas positivas do dia, somados ao que as
+     marcações já deram — vale até em dia sem nenhuma marcação batida (ex.: trabalho externo,
+     plantão, evento).
+   - SEM quantidade: o dia inteiro passa a não ter meta (jornada prevista = 0), então tudo o que
+     foi batido conta como hora positiva — ex.: feriado trabalhado.
+   Sábado e domingo já são tratados automaticamente como dia sem meta (ver diaSemJornadaPrevista),
+   sem precisar de lançamento nenhum. */
+export const HORA_EXTRA_KIND = "hora_extra"
+
+/* Converte "HH:MM" (ou "H", "H:MM", "2h30") em minutos. Devolve null se não der pra interpretar. */
+export function parseHHMMToMinutes(texto) {
+  const t = String(texto ?? "").trim().toLowerCase().replace("h", ":").replace(/:$/, "")
+  if (!t) return null
+  const m = t.match(/^(\d{1,2})(?::(\d{1,2}))?$/)
+  if (!m) return null
+  const horas = Number(m[1])
+  const minutos = Number(m[2] || 0)
+  if (minutos > 59) return null
+  return horas * 60 + minutos
+}
+
 // Tolerância de ponto do art. 58 §1º CLT: "não serão descontadas nem computadas como jornada
 // extraordinária as variações de horário no registro de ponto não excedentes de cinco minutos,
 // observado o limite máximo de dez minutos diários". É uma regra tudo-ou-nada por dia: só é
@@ -205,7 +228,7 @@ export function calcWorkedMinutes(punches, incluirIntervalo = false, cicloTamanh
     // O segmento de intervalo (idx 1) só entra na conta quando ele conta como jornada
     // (estagiário de 4h–6h) ou quando durou mais de 15 min — Súmula 437, II, do TST: intervalo de
     // até 15 min não é descontado do tempo de trabalho.
-    const conta = cicloTamanho === 2 ? idx === 0 : (idx === 0 || idx === 2 || (idx === 1 && intervaloDescontaDaJornada(duracao, incluirIntervalo)))
+    const conta = cicloTamanho === 2 ? idx === 0 : (idx === 0 || idx === 2 || (idx === 1 && (incluirIntervalo || !intervaloDescontaDaJornada(duracao, false))))
     if (conta) {
       total += duracao
     }
@@ -366,6 +389,16 @@ export function resolveEmployeeForDay(employee, vigencias, dayKey) {
   }
 }
 
+/* O dia tem jornada prevista? Sábado e domingo não têm (todos os regimes do cadastro são de 5
+   dias por semana — ver JORNADAS_PRESETS), e um dia com lançamento de "hora extra" sem
+   quantidade também não (ex.: feriado trabalhado). Num dia assim a meta é ZERO: qualquer hora
+   batida é hora positiva, nunca gera saldo negativo, e não faz sentido comparar com o horário
+   previsto de entrada/saída nem aplicar tolerância. */
+export function diaSemJornadaPrevista(dayKey, treatments = []) {
+  if (isWeekend(dayKey)) return true
+  return (treatments || []).some((t) => t.kind === HORA_EXTRA_KIND && !(Number(t.minutosExtra) > 0))
+}
+
 /* Aplica a tolerância do art. 58, §1º da CLT sobre o TOTAL do dia: compara direto o total
    trabalhado com a carga horária contratada, sem depender de horário fixo cadastrado. Usada
    como alternativa quando o funcionário não tem entrada/saída prevista configuradas (ou no
@@ -385,8 +418,20 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
   // Ciclo do dia (2 ou 4 marcações) considerando o regime cheio E um eventual tratamento de
   // carga reduzida nesse dia (a mesma função usada pelo botão de bater ponto, pra nunca
   // desalinhar os dois).
-  const cicloTamanhoDia = cicloTamanhoParaDia(employee, treatments)
+  const cicloRegime = cicloTamanhoParaDia(employee, treatments)
   const incluirIntervalo = intervaloContaComoJornada(employee?.vinculo, horasDiarias)
+
+  // Hora extra: dia sem jornada prevista (fim de semana, ou lançamento de hora extra "dia
+  // inteiro") e/ou minutos de hora extra lançados manualmente pelo administrador.
+  const horaExtraTreatments = treatments.filter((t) => t.kind === HORA_EXTRA_KIND)
+  const horaExtraManualMinutos = horaExtraTreatments.reduce((acc, t) => acc + (Number(t.minutosExtra) > 0 ? Math.round(Number(t.minutosExtra)) : 0), 0)
+  const horaExtraMotivo = horaExtraTreatments.map((t) => t.motivo).filter(Boolean).join("; ") || undefined
+  const semJornadaPrevista = diaSemJornadaPrevista(dayKey, treatments)
+  // Em dia sem jornada prevista ninguém é obrigado a fazer intervalo: quem bateu só duas vezes
+  // (chegou e foi embora) tem o dia calculado como Entrada→Saída, mesmo que o regime normal da
+  // pessoa seja de 4 marcações — senão o dia ficaria como "incompleto" e não contaria nada.
+  const cicloTamanhoDia = semJornadaPrevista && merged.length === 2 ? 2 : cicloRegime
+  const horaExtraInfo = { horaExtraManualMinutos, horaExtraMotivo, semJornadaPrevista, fimDeSemana: isWeekend(dayKey) }
 
   // Marcação de "home office" naquele dia — não muda cálculo nenhum, só fica registrada
   // pra aparecer no espelho e na planilha (e libera o limitador de localização nesse dia).
@@ -425,8 +470,22 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
   // verdade — só que contra uma meta menor só naquele dia, com a mesma tolerância normal.
   const cargaReduzida = treatments.find((t) => t.kind === "carga_reduzida")
   const percentualCarga = cargaReduzida ? (Number(cargaReduzida.percentualCarga) || 50) : 100
-  const expectedMinutes = Math.round(baseExpectedMinutes * percentualCarga / 100)
+  const expectedMinutes = semJornadaPrevista ? 0 : Math.round(baseExpectedMinutes * percentualCarga / 100)
   const semRegistro = merged.length === 0
+
+  if (semRegistro && horaExtraManualMinutos > 0) {
+    // Nenhuma marcação batida, mas o administrador lançou hora extra com quantidade: o dia entra
+    // no cálculo só com essas horas, todas positivas — sem cobrar a carga horária do dia (que,
+    // sem marcação nenhuma, continua sendo assunto de falta/folga, tratado à parte).
+    return {
+      minutes: horaExtraManualMinutos, minutesCreditadas: horaExtraManualMinutos, expectedMinutes: 0,
+      balance: horaExtraManualMinutos, status: "normal",
+      merged: [], semRegistro: false, toleranciaAplicada: false,
+      riscoJornadaEstagio: employee?.vinculo === "estagiario",
+      horaExtraAcimaDoLimite: false,
+      homeOfficeAplicado, homeOfficeMotivo, ...horaExtraInfo, horaExtraSemMarcacao: true,
+    }
+  }
 
   if (semRegistro) {
     // não sabemos se é folga (descanso semanal) ou falta não justificada — por isso não entra
@@ -434,7 +493,7 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
     return {
       minutes: 0, minutesCreditadas: 0, expectedMinutes: 0, balance: 0, status: "sem_registro",
       merged: [], semRegistro: true, toleranciaAplicada: false,
-      homeOfficeAplicado, homeOfficeMotivo,
+      homeOfficeAplicado, homeOfficeMotivo, ...horaExtraInfo,
     }
   }
 
@@ -445,7 +504,7 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
     return {
       minutes: 0, minutesCreditadas: 0, expectedMinutes, balance: 0, status: "incompleto",
       merged, semRegistro: false, toleranciaAplicada: false,
-      homeOfficeAplicado, homeOfficeMotivo,
+      homeOfficeAplicado, homeOfficeMotivo, ...horaExtraInfo,
     }
   }
 
@@ -454,11 +513,23 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
   // ("variações no registro de ponto"). Sem entrada/saída prevista configuradas, ou em dia
   // de carga reduzida (onde não há um horário fixo de referência), cai no modelo mais
   // simples de comparar só o total do dia contra a meta.
-  const hasSchedule = !cargaReduzida
+  const hasSchedule = !cargaReduzida && !semJornadaPrevista
     && Boolean(employee?.entradaPrevista) && Boolean(employee?.saidaPrevista) && Number(horasDiarias) > 0
 
   let minutes, balance, toleranciaAplicada
-  if (hasSchedule) {
+  // "merged" devolvido pro espelho: em dia sem jornada prevista com só duas marcações, elas são
+  // a Entrada e a Saída do dia, independente do rótulo com que foram batidas (o botão de ponto
+  // de quem tem intervalo no regime rotula a 2ª marcação como "Início do intervalo").
+  let mergedExibicao = merged
+  if (semJornadaPrevista) {
+    // Sem meta: tudo o que foi trabalhado é hora positiva, sem tolerância e sem horário previsto.
+    minutes = calcWorkedMinutes(merged, incluirIntervalo, cicloTamanhoDia)
+    balance = minutes
+    toleranciaAplicada = false
+    if (merged.length === 2) {
+      mergedExibicao = [{ ...merged[0], type: "Entrada" }, { ...merged[1], type: "Saída" }]
+    }
+  } else if (hasSchedule) {
     ;({ minutes, balance, toleranciaAplicada } = buildDaySummaryComSchedule(
       dayKey, merged, employee, expectedMinutes, cicloTamanhoDia, incluirIntervalo
     ))
@@ -472,10 +543,16 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
     balance = toleranciaAplicada ? 0 : rawBalance
   }
 
+  // Hora extra lançada com quantidade: soma por cima do que as marcações deram, sempre positiva.
+  const balanceMarcacoes = balance
+  minutes += horaExtraManualMinutos
+  balance += horaExtraManualMinutos
+
   return {
     minutes, minutesCreditadas: minutes, expectedMinutes, balance, status: "normal",
-    merged, semRegistro, toleranciaAplicada, intervaloComputadoNaJornada: incluirIntervalo,
-    cargaReduzidaAplicada: Boolean(cargaReduzida),
+    merged: mergedExibicao, semRegistro, toleranciaAplicada,
+    intervaloComputadoNaJornada: incluirIntervalo && cicloTamanhoDia === 4,
+    cargaReduzidaAplicada: Boolean(cargaReduzida) && !semJornadaPrevista,
     cargaReduzidaMotivo: cargaReduzida?.motivo,
     percentualCarga,
     // Estagiário trabalhando além da carga contratada não é "hora extra" — é a própria
@@ -484,8 +561,10 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
     riscoJornadaEstagio: employee?.vinculo === "estagiario" && balance > 0,
     // Hora extra além de 2h/dia só é permitida em casos excepcionais (art. 61 CLT) — sinaliza
     // pra revisão manual, não bloqueia o registro.
-    horaExtraAcimaDoLimite: employee?.vinculo !== "estagiario" && balance > 120,
-    homeOfficeAplicado, homeOfficeMotivo,
+    // Só vale pra prorrogação de um dia normal de trabalho: em dia sem jornada prevista (fim de
+    // semana/feriado) e pra horas lançadas manualmente, o limite de 2h do art. 59 não é a régua.
+    horaExtraAcimaDoLimite: employee?.vinculo !== "estagiario" && !semJornadaPrevista && balanceMarcacoes > 120,
+    homeOfficeAplicado, homeOfficeMotivo, ...horaExtraInfo,
   }
 }
 

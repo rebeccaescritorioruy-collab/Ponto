@@ -146,6 +146,16 @@ export function computeEspelhoRows(summaries) {
       if (s.intervaloComputadoNaJornada) {
         observacao = observacao ? `${observacao}; Intervalo computado na jornada (estágio)` : "Intervalo computado na jornada (estágio)"
       }
+      if (s.semJornadaPrevista && s.merged.length > 0) {
+        const nota = s.fimDeSemana
+          ? "Hora extra — trabalho em fim de semana (dia sem jornada prevista)"
+          : `Hora extra — dia sem jornada prevista${s.horaExtraMotivo ? ": " + s.horaExtraMotivo : ""}`
+        observacao = observacao ? `${observacao}; ${nota}` : nota
+      }
+      if (s.horaExtraManualMinutos > 0) {
+        const nota = `Hora extra lançada: +${minutesToHHMM(s.horaExtraManualMinutos)}${s.horaExtraMotivo ? " — " + s.horaExtraMotivo : ""}`
+        observacao = observacao ? `${observacao}; ${nota}` : nota
+      }
       if (s.cargaReduzidaAplicada) {
         const nota = `Carga reduzida (${s.percentualCarga}%)${s.cargaReduzidaMotivo ? ": " + s.cargaReduzidaMotivo : ""}`
         observacao = observacao ? `${observacao}; ${nota}` : nota
@@ -305,6 +315,8 @@ export function exportEspelhoCSV(params) {
       })
       let totalLabel = s.intervaloComputadoNaJornada ? "Total do dia (intervalo computado na jornada — estágio)" : "Total do dia"
       if (s.toleranciaAplicada) totalLabel += " — dentro da tolerância diária de 10min (art. 58 §1º CLT)"
+      if (s.semJornadaPrevista && s.merged.length > 0) totalLabel += s.fimDeSemana ? " — hora extra (fim de semana)" : " — hora extra (dia sem jornada prevista)"
+      if (s.horaExtraManualMinutos > 0) totalLabel += ` — inclui hora extra lançada de ${minutesToHHMM(s.horaExtraManualMinutos)}${s.horaExtraMotivo ? " (" + s.horaExtraMotivo + ")" : ""}`
       rows.push([day, "", "", totalLabel, minutesToHHMM(s.balance)])
     }
     if (s.homeOfficeAplicado) {

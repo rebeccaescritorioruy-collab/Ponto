@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react"
 import { supabase } from "../../lib/supabase"
 import { useEmployees } from "../../hooks/useEmployees"
-import { todayKey, sha256, FALTA_MOTIVOS, FALTA_NAO_JUSTIFICADA, PUNCH_TYPES, punchTypesForEmployee, formatDateTime } from "../../lib/calculo"
+import {
+  todayKey, sha256, FALTA_MOTIVOS, FALTA_NAO_JUSTIFICADA, PUNCH_TYPES, punchTypesForEmployee, formatDateTime,
+  HORA_EXTRA_KIND, parseHHMMToMinutes, minutesToHHMM, isWeekend,
+} from "../../lib/calculo"
 import { mapsLink, formatAltitude } from "../../lib/geo"
 import Card from "../ui/Card"
 import Select from "../ui/Select"
@@ -16,6 +19,7 @@ export default function TratamentoTab() {
   const [lancamentoTipo, setLancamentoTipo] = useState("falta")
   const [motivoFalta, setMotivoFalta] = useState(FALTA_MOTIVOS[0])
   const [percentualCarga, setPercentualCarga] = useState("")
+  const [horaExtraQtd, setHoraExtraQtd] = useState("")
   const [motivo, setMotivo] = useState("")
   // Guarda os itens junto da chave (cpf+data) que os originou — permite derivar a lista
   // atual sem precisar de um setState síncrono dentro do efeito de busca.
@@ -77,6 +81,18 @@ export default function TratamentoTab() {
         if (!pct || pct <= 0 || pct >= 100) return setError("Se for informar o percentual, use um valor entre 1 e 99 (ou deixe em branco para o padrão de 50%).")
       }
       payload = { cpf, date, kind: "carga_reduzida", percentual_carga: pct, motivo: motivo.trim() }
+    } else if (lancamentoTipo === HORA_EXTRA_KIND) {
+      // Quantidade é opcional: preenchida, soma aquelas horas como positivas no dia (com ou sem
+      // marcação batida); em branco, o dia inteiro fica sem meta e tudo o que foi batido conta
+      // como hora extra (ex.: feriado trabalhado). Não depende da carga horária do funcionário.
+      let minutosExtra = null
+      if (horaExtraQtd.trim() !== "") {
+        minutosExtra = parseHHMMToMinutes(horaExtraQtd)
+        if (!minutosExtra || minutosExtra <= 0) return setError("Informe a quantidade de hora extra no formato HH:MM (ex.: 02:30), ou deixe em branco para considerar o dia inteiro como hora extra.")
+        if (minutosExtra > 24 * 60) return setError("A quantidade de hora extra não pode passar de 24h num único dia.")
+      }
+      if (!motivo.trim()) return setError("Informe o motivo da hora extra.")
+      payload = { cpf, date, kind: HORA_EXTRA_KIND, minutos_extra: minutosExtra, motivo: motivo.trim() }
     } else {
       payload = { cpf, date, kind: "home_office", motivo: motivo.trim() || null }
     }
@@ -85,9 +101,14 @@ export default function TratamentoTab() {
     if (error) return setError(error.message)
     setExistingState({ key: entryKey, items: [...existing, data] })
     setMotivo("")
+    setHoraExtraQtd("")
     setError(null)
     setNotice(
-      lancamentoTipo === "falta"
+      lancamentoTipo === HORA_EXTRA_KIND
+        ? (payload.minutos_extra
+          ? `Hora extra salva — +${minutesToHHMM(payload.minutos_extra)} no saldo desse dia.`
+          : "Hora extra salva — tudo o que for batido nesse dia conta como hora positiva.")
+        : lancamentoTipo === "falta"
         ? (motivoFalta === FALTA_NAO_JUSTIFICADA ? "Falta não justificada lançada — o dia foi descontado do saldo." : "Falta abonada salva.")
         : lancamentoTipo === "carga_reduzida" ? "Carga reduzida salva."
         : "Home office salvo — o limitador de localização fica liberado nesse dia."
@@ -256,7 +277,7 @@ export default function TratamentoTab() {
 
       {cpf && (
         <Card>
-          <h3 className="mb-1 text-base font-semibold text-neutral-900">Lançar falta, carga reduzida ou home office</h3>
+          <h3 className="mb-1 text-base font-semibold text-neutral-900">Lançar falta, carga reduzida, hora extra ou home office</h3>
           <p className="mb-4 text-xs text-neutral-500">
             Não é usado pra corrigir marcação — isso é feito na lista acima. Falta abonada conta o dia inteiro
             como se tivesse trabalhado (ex.: atestado, férias). Falta não justificada faz o oposto — desconta
@@ -265,12 +286,24 @@ export default function TratamentoTab() {
             comparece só metade da jornada; a meta daquele dia cai proporcionalmente, e a tolerância normal
             de 10min continua valendo em cima da meta reduzida. Home office marca o dia como trabalho remoto
             (fica registrado no espelho e na planilha) e libera o limitador de localização só nesse dia, mesmo
-            pra quem não é home office permanente.
+            pra quem não é home office permanente. Hora extra não depende da carga horária: informe a
+            quantidade (HH:MM) pra somar essas horas como positivas no dia — mesmo sem marcação batida —
+            ou deixe a quantidade em branco pra que tudo o que foi batido no dia conte como hora extra
+            (ex.: feriado trabalhado). Sábado e domingo já contam automaticamente como hora extra, sem
+            precisar lançar nada.
           </p>
+          {isWeekend(date) && (
+            <p className="mb-4 rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {date} é fim de semana: as marcações desse dia já entram inteiras como horas positivas (basta
+              Entrada e Saída; intervalo é opcional). Só lance hora extra aqui se quiser somar horas que não
+              foram batidas no ponto.
+            </p>
+          )}
           <form className="grid grid-cols-1 gap-4 sm:grid-cols-2" onSubmit={handleSubmitFalta}>
             <Select label="Tipo de lançamento" value={lancamentoTipo} onChange={(e) => setLancamentoTipo(e.target.value)}>
               <option value="falta">Falta</option>
               <option value="carga_reduzida">Carga reduzida</option>
+              <option value={HORA_EXTRA_KIND}>Hora extra</option>
               <option value="home_office">Home office</option>
             </Select>
 
@@ -287,20 +320,29 @@ export default function TratamentoTab() {
               />
             )}
 
+            {lancamentoTipo === HORA_EXTRA_KIND && (
+              <TextField
+                label="Quantidade de hora extra (HH:MM, opcional)"
+                placeholder="ex.: 02:30 — em branco = o dia inteiro batido conta como extra"
+                value={horaExtraQtd} onChange={(e) => setHoraExtraQtd(e.target.value)}
+              />
+            )}
+
             <TextField
               label={
                 lancamentoTipo === "home_office" || (lancamentoTipo === "falta" && motivoFalta === FALTA_NAO_JUSTIFICADA)
                   ? "Motivo / observação (opcional)" : "Motivo / observação"
               }
               className="sm:col-span-2"
-              placeholder={lancamentoTipo === "carga_reduzida" ? "ex.: Prova na faculdade" : lancamentoTipo === "home_office" ? "ex.: Trabalho remoto autorizado" : ""}
+              placeholder={lancamentoTipo === "carga_reduzida" ? "ex.: Prova na faculdade" : lancamentoTipo === HORA_EXTRA_KIND ? "ex.: Plantão de sábado / feriado trabalhado / audiência fora do horário" : lancamentoTipo === "home_office" ? "ex.: Trabalho remoto autorizado" : ""}
               value={motivo} onChange={(e) => setMotivo(e.target.value)}
             />
             <div className="sm:col-span-2">
               <Button type="submit">
                 {lancamentoTipo === "falta"
                   ? (motivoFalta === FALTA_NAO_JUSTIFICADA ? "Salvar falta não justificada" : "Salvar falta abonada")
-                  : lancamentoTipo === "carga_reduzida" ? "Salvar carga reduzida" : "Salvar home office"}
+                  : lancamentoTipo === "carga_reduzida" ? "Salvar carga reduzida"
+                  : lancamentoTipo === HORA_EXTRA_KIND ? "Salvar hora extra" : "Salvar home office"}
               </Button>
             </div>
           </form>
@@ -317,6 +359,9 @@ export default function TratamentoTab() {
                   <p className="text-neutral-900">
                     {t.kind === "falta" && `Falta: ${t.motivo_categoria}`}
                     {t.kind === "carga_reduzida" && `Carga reduzida: ${t.percentual_carga || 50}% da jornada`}
+                    {t.kind === HORA_EXTRA_KIND && (t.minutos_extra
+                      ? `Hora extra: +${minutesToHHMM(t.minutos_extra)}`
+                      : "Hora extra: dia inteiro sem meta (tudo o que foi batido conta como positivo)")}
                     {t.kind === "home_office" && "Home office"}
                     {t.kind === "inclusao" && `Inclusão (legado): ${t.tipo_marcacao} às ${formatDateTime(t.horario)}`}
                   </p>

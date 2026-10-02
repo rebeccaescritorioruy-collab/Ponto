@@ -42,6 +42,7 @@ function mapTreatmentRow(row) {
   return {
     kind: row.kind, motivoCategoria: row.motivo_categoria, motivo: row.motivo,
     tipoMarcacao: row.tipo_marcacao, horario: row.horario, percentualCarga: row.percentual_carga,
+    minutosExtra: row.minutos_extra,
   }
 }
 
