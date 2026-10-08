@@ -3,7 +3,7 @@ import { supabase } from "../lib/supabase"
 import { useSession } from "../hooks/useSession"
 import { useEmployers } from "../hooks/useEmployers"
 import { useSedes } from "../hooks/useSedes"
-import { todayKey, sha256, punchTypesForEmployee, empresaDoVinculo } from "../lib/calculo"
+import { todayKey, sha256, proximoTipoMarcacao, empresaDoVinculo } from "../lib/calculo"
 import { buildComprovanteText, downloadComprovanteTexto, downloadComprovanteXLSX } from "../lib/export"
 import { collectPunchOrigin, distanceMeters } from "../lib/geo"
 import EmployeeLoginForm from "../components/ponto/EmployeeLoginForm"
@@ -135,8 +135,7 @@ export default function PontoPage() {
 
       const { data: counter } = await supabase.from("nsr_counter").select("*").single()
       const nextNsr = (counter?.valor || 0) + 1
-      const tipos = punchTypesForEmployee(loggedInEmployee, treatmentsHoje)
-      const nextType = tipos[punches.length % tipos.length]
+      const nextType = proximoTipoMarcacao(loggedInEmployee, treatmentsHoje, punches.length)
       const time = new Date().toISOString()
       const hash = await sha256(`${nextNsr}|${loggedInEmployee.cpf}|${nextType}|${time}`)
       const { data: inserted, error: insertError } = await supabase

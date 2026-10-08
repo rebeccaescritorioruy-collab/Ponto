@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import Card from "../ui/Card"
 import Button from "../ui/Button"
-import { formatClock, formatDateHeader, formatTime, punchTypesForEmployee } from "../../lib/calculo"
+import { formatClock, formatDateHeader, formatTime, proximoTipoMarcacao, rotularMarcacoesDoDia, cicloTamanhoParaDia } from "../../lib/calculo"
 
 const PUNCH_COLORS = {
   "Entrada": "bg-emerald-500",
@@ -17,8 +17,8 @@ export default function ClockPunchCard({ employee, punches, treatmentsHoje, onPu
     return () => clearInterval(t)
   }, [])
 
-  const tipos = punchTypesForEmployee(employee, treatmentsHoje)
-  const nextType = tipos[punches.length % tipos.length]
+  const nextType = proximoTipoMarcacao(employee, treatmentsHoje, punches.length)
+  const marcacoes = rotularMarcacoesDoDia(punches, cicloTamanhoParaDia(employee, treatmentsHoje))
 
   return (
     <Card>
@@ -55,9 +55,9 @@ export default function ClockPunchCard({ employee, punches, treatmentsHoje, onPu
           <p className="text-sm text-neutral-500">Nenhuma marcação ainda.</p>
         ) : (
           <ul>
-            {punches.map((p, i) => (
+            {marcacoes.map((p, i) => (
               <li key={p.id} className="relative flex items-center gap-3 pb-4 last:pb-0">
-                {i < punches.length - 1 && (
+                {i < marcacoes.length - 1 && (
                   <span className="absolute left-[7px] top-4 h-full w-px bg-neutral-200" />
                 )}
                 <span
