@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react"
 import { supabase } from "../lib/supabase"
 import { useSession } from "../hooks/useSession"
 import { useEmployers } from "../hooks/useEmployers"
-import { useSedes } from "../hooks/useSedes"
 import { todayKey, sha256, proximoTipoMarcacao, empresaDoVinculo } from "../lib/calculo"
 import { buildComprovanteText, downloadComprovanteTexto, downloadComprovanteXLSX } from "../lib/export"
 import { collectPunchOrigin, distanceMeters } from "../lib/geo"
@@ -18,7 +17,6 @@ export default function PontoPage() {
     loginEmployee, changeOwnPassword,
   } = useSession()
   const { employers } = useEmployers()
-  const { sedes } = useSedes()
 
   const [loginCpf, setLoginCpf] = useState("")
   const [loginPassword, setLoginPassword] = useState("")
@@ -114,12 +112,24 @@ export default function PontoPage() {
       // funcionário específico (ou, pontualmente, um dia marcado como home office em Faltas
       // e ajustes) pode bater o ponto de qualquer lugar — IP/localização continuam sendo
       // registrados normalmente, só não há checagem de raio.
+      // A sede é lida do banco na hora da batida, não da lista carregada quando a página abriu:
+      // senão quem estava com a tela aberta antes de o admin ligar o bloqueio passava sem
+      // checagem nenhuma. Se não der pra conferir, não registra. O banco repete essa mesma
+      // checagem (trigger punches_bloqueio_localizacao) como garantia final.
       const homeOfficeHoje = loggedInEmployee.homeOffice || treatmentsHoje.some((t) => t.kind === "home_office")
-      const sede = sedes.find((s) => s.cidade === loggedInEmployee.cidade)
-      const exigeLocalizacaoEspecifica = !homeOfficeHoje
-        && sede?.bloqueio_localizacao_ativo
-        && sede?.latitude !== null && sede?.latitude !== undefined
-        && sede?.longitude !== null && sede?.longitude !== undefined
+      const { data: sede, error: sedeError } = await supabase
+        .from("sedes").select("*").eq("cidade", loggedInEmployee.cidade).maybeSingle()
+      if (sedeError) {
+        setEmployeeError("Não foi possível verificar o local permitido pra bater o ponto. Tente novamente.")
+        setStamping(false)
+        return
+      }
+      const exigeLocalizacaoEspecifica = !homeOfficeHoje && sede?.bloqueio_localizacao_ativo
+      if (exigeLocalizacaoEspecifica && (sede.latitude === null || sede.longitude === null)) {
+        setEmployeeError("O bloqueio por localização está ativo, mas a sede ainda não tem o local configurado. Avise o administrador.")
+        setStamping(false)
+        return
+      }
       if (exigeLocalizacaoEspecifica) {
         const dist = distanceMeters(latitude, longitude, sede.latitude, sede.longitude)
         const raio = sede.raio_metros || 150
@@ -153,8 +163,10 @@ export default function PontoPage() {
       setPunchesState({ cpf: loggedInEmployee.cpf, items: [...punches, inserted] })
       setLastReceipt(inserted)
       setComprovanteStatus(null)
-    } catch {
-      setEmployeeError("Não foi possível registrar o ponto. Tente novamente.")
+    } catch (err) {
+      // P0001 = recusa levantada pelo próprio banco (ex.: fora do raio da sede) — a mensagem
+      // dele já explica o motivo pro funcionário.
+      setEmployeeError(err?.code === "P0001" ? err.message : "Não foi possível registrar o ponto. Tente novamente.")
     }
     setTimeout(() => setStamping(false), 450)
   }
