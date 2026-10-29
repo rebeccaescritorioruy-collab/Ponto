@@ -298,6 +298,26 @@ export function punchTypesForEmployee(employee, treatmentsDoDia = []) {
   return cicloTamanhoParaDia(employee, treatmentsDoDia) === 2 ? ["Entrada", "Saída"] : PUNCH_TYPES
 }
 
+/* Rótulo da próxima marcação do dia, dado quantas já foram batidas. Em dia de ciclo 2 (sem
+   intervalo previsto) quem volta a bater depois da "Saída" na prática fez um intervalo: a 3ª
+   marcação é o "Fim do intervalo" e a 4ª a "Saída" — repetir Entrada/Saída deixaria o dia com
+   duas entradas e duas saídas. A 2ª, já gravada como "Saída", é corrigida na exibição por
+   rotularMarcacoesDoDia. */
+export function proximoTipoMarcacao(employee, treatmentsDoDia, qtdBatidas) {
+  const tipos = punchTypesForEmployee(employee, treatmentsDoDia)
+  if (tipos.length === 2 && qtdBatidas >= 2) return PUNCH_TYPES[qtdBatidas % PUNCH_TYPES.length]
+  return tipos[qtdBatidas % tipos.length]
+}
+
+/* Rótulos de exibição das marcações (já ordenadas) de um dia: em dia de ciclo 2 com mais de
+   duas marcações, elas são lidas pela posição como Entrada/Início do intervalo/Fim do
+   intervalo/Saída, independente do rótulo com que foram batidas — na hora da 2ª batida o
+   botão não tinha como saber que a pessoa ainda voltaria. Não muda cálculo nenhum, só o nome. */
+export function rotularMarcacoesDoDia(marcacoes, cicloTamanho) {
+  if (cicloTamanho !== 2 || marcacoes.length <= 2) return marcacoes
+  return marcacoes.map((p, i) => ({ ...p, type: PUNCH_TYPES[i % PUNCH_TYPES.length] }))
+}
+
 export function formatIntervaloPrevisto(employee) {
   const min = intervaloEfetivoMinutos(employee)
   if (min === 0) return "Sem intervalo previsto"
@@ -412,7 +432,7 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
   const inclusoes = treatments
     .filter((t) => t.kind === "inclusao")
     .map((t) => ({ nsr: null, type: t.tipoMarcacao, time: t.horario, incluida: true, motivo: t.motivo }))
-  const merged = [...punches, ...inclusoes]
+  const mergedBatido = [...punches, ...inclusoes]
     .map((p) => ({ ...p, time: truncarSegundos(p.time) }))
     .sort((a, b) => new Date(a.time) - new Date(b.time))
   // Ciclo do dia (2 ou 4 marcações) considerando o regime cheio E um eventual tratamento de
@@ -430,7 +450,8 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
   // Em dia sem jornada prevista ninguém é obrigado a fazer intervalo: quem bateu só duas vezes
   // (chegou e foi embora) tem o dia calculado como Entrada→Saída, mesmo que o regime normal da
   // pessoa seja de 4 marcações — senão o dia ficaria como "incompleto" e não contaria nada.
-  const cicloTamanhoDia = semJornadaPrevista && merged.length === 2 ? 2 : cicloRegime
+  const cicloTamanhoDia = semJornadaPrevista && mergedBatido.length === 2 ? 2 : cicloRegime
+  const merged = rotularMarcacoesDoDia(mergedBatido, cicloTamanhoDia)
   const horaExtraInfo = { horaExtraManualMinutos, horaExtraMotivo, semJornadaPrevista, fimDeSemana: isWeekend(dayKey) }
 
   // Marcação de "home office" naquele dia — não muda cálculo nenhum, só fica registrada
@@ -448,16 +469,26 @@ export function buildDaySummary(dayKey, punches, treatments, employee) {
       ? calcWorkedMinutes(merged, incluirIntervalo, cicloTamanhoDia)
       : 0
     const injustificada = falta.motivoCategoria === FALTA_NAO_JUSTIFICADA
+    // Falta num dia que já tinha carga reduzida lançada (ex.: estagiário que faltou no dia da
+    // prova, quando só trabalharia meio turno): a jornada devida naquele dia era só a reduzida,
+    // então é ela que a falta desconta (ou abona) — não a carga cheia do regime.
+    const cargaReduzidaFalta = treatments.find((t) => t.kind === "carga_reduzida")
+    const percentualFalta = cargaReduzidaFalta ? (Number(cargaReduzidaFalta.percentualCarga) || 50) : 100
+    const expectedFalta = Math.round(baseExpectedMinutes * percentualFalta / 100)
     return {
       minutes: minutesReais,
-      // Falta justificada (abonada, atestado etc.) credita a carga cheia no total do período —
+      // Falta justificada (abonada, atestado etc.) credita a carga do dia no total do período —
       // é esse o efeito do abono. Falta NÃO justificada faz o oposto: desconta o dia inteiro,
       // já que não há amparo legal pra abonar.
-      minutesCreditadas: injustificada ? minutesReais : baseExpectedMinutes,
-      expectedMinutes: baseExpectedMinutes,
-      balance: injustificada ? minutesReais - baseExpectedMinutes : 0,
+      minutesCreditadas: injustificada ? minutesReais : expectedFalta,
+      expectedMinutes: expectedFalta,
+      balance: injustificada ? minutesReais - expectedFalta : 0,
       status: injustificada ? "falta_injustificada" : "abonado",
-      motivo: falta.motivoCategoria + (falta.motivo ? ` — ${falta.motivo}` : ""),
+      motivo: falta.motivoCategoria + (falta.motivo ? ` — ${falta.motivo}` : "")
+        + (cargaReduzidaFalta ? ` (dia de carga reduzida${cargaReduzidaFalta.motivo ? ` — ${cargaReduzidaFalta.motivo}` : ""}: ${percentualFalta}% da jornada)` : ""),
+      cargaReduzidaAplicada: Boolean(cargaReduzidaFalta),
+      cargaReduzidaMotivo: cargaReduzidaFalta?.motivo,
+      percentualCarga: percentualFalta,
       merged,
       semRegistro: false,
       toleranciaAplicada: false,
