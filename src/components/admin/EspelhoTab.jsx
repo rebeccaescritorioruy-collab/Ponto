@@ -8,7 +8,7 @@ import {
   limiteSemanalEstagioMinutos, resolveEmployeeForDay,
 } from "../../lib/calculo"
 import { exportEspelhoCSV, exportEspelhoXLSX, buildEspelhoWorkbook, downloadEspelhosZip } from "../../lib/export"
-import { mapsLink, formatAltitude } from "../../lib/geo"
+import { mapsLink, formatAltitude, linkNoTexto } from "../../lib/geo"
 import Card from "../ui/Card"
 import Select from "../ui/Select"
 import TextField from "../ui/TextField"
@@ -397,7 +397,10 @@ export default function EspelhoTab() {
                         {futuro || s.merged.length === 0 ? "—" : (
                           <span className="inline-flex flex-wrap items-center gap-x-1">
                             {s.merged.map((p, i) => {
-                              const link = mapsLink(p.latitude, p.longitude)
+                              // Marcação incluída pelo admin não tem coordenadas: o 📍 abre o link
+                              // de local que ele tenha colado no motivo, se houver.
+                              const linkIncluido = p.incluida ? linkNoTexto(p.motivo) : null
+                              const link = mapsLink(p.latitude, p.longitude) || linkIncluido
                               const altitude = formatAltitude(p.altitude)
                               return (
                                 <span key={p.id ?? i} className="inline-flex items-center">

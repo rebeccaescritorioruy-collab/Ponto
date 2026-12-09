@@ -96,6 +96,13 @@ export function mapsLink(latitude, longitude) {
   return `https://www.google.com/maps?q=${latitude},${longitude}`
 }
 
+/** Primeiro link (http/https) escrito num texto livre — ex.: o local que o administrador colou
+ *  no motivo de uma marcação incluída manualmente, que não tem latitude/longitude próprias. */
+export function linkNoTexto(texto) {
+  const m = /https?:\/\/\S+/.exec(texto || "")
+  return m ? m[0].replace(/[).,;]+$/, "") : null
+}
+
 /** Distância em metros entre duas coordenadas (fórmula de Haversine). */
 export function distanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000
